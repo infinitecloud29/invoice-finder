@@ -6,6 +6,7 @@ import { formatDate, formatNumber } from '../utils/invoiceEngine';
 
 interface DataManagerModalProps {
   isOpen: boolean;
+  isSignedIn?: boolean;
   datasets: Record<string, RawInvoiceRow[]>;
   hideSample: boolean;
   onClose: () => void;
@@ -17,6 +18,7 @@ interface DataManagerModalProps {
 
 export const DataManagerModal: React.FC<DataManagerModalProps> = ({
   isOpen,
+  isSignedIn = false,
   datasets,
   hideSample,
   onClose,
@@ -112,7 +114,9 @@ export const DataManagerModal: React.FC<DataManagerModalProps> = ({
               Data Manager
             </h2>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              Spreadsheets are parsed and saved locally in your browser. Nothing leaves your device.
+              {isSignedIn
+                ? 'Spreadsheets are synced securely to your signed-in account.'
+                : 'Spreadsheets are saved locally in your browser. Sign in to sync across devices.'}
             </p>
           </div>
           <button

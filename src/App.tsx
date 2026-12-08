@@ -9,15 +9,19 @@ import {
   Sun,
   X,
 } from 'lucide-react';
+import type { User } from 'firebase/auth';
+import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
 import { DataManagerModal } from './components/DataManagerModal';
 import { CustomersDirectory, ItemsDirectory } from './components/DirectoryViews';
 import { InvoiceCard } from './components/InvoiceCard';
 import { InvoiceDrawer } from './components/InvoiceDrawer';
 import { InvoiceTable } from './components/InvoiceTable';
 import { Pagination } from './components/Pagination';
+import { SignInScreen } from './components/SignInScreen';
 import { SummaryStrip } from './components/SummaryStrip';
 import { TopBar } from './components/TopBar';
 import { SAMPLE_NAME } from './data/sampleRows';
+import { auth, googleProvider } from './lib/firebase';
 import type {
   FilterState,
   Invoice,
@@ -29,6 +33,13 @@ import type {
   ViewMode,
   WorkspaceTab,
 } from './types/invoice';
+import {
+  clearAllCloudDatasets,
+  deleteCloudDatasetByName,
+  loadCloudStore,
+  saveCloudDataset,
+  setCloudHideSample,
+} from './utils/cloudStorage';
 import {
   MONTHS_LONG,
   buildInvoices,
@@ -71,6 +82,11 @@ const DEFAULT_FILTERS: FilterState = {
 };
 
 export default function App() {
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [guestMode, setGuestMode] = useState(false);
+  const [isSigningIn, setIsSigningIn] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [store, setStore] = useState<PersistedStore>({
     datasets: {},
     hideSample: false,
@@ -113,16 +129,51 @@ export default function App() {
   }, [darkMode]);
 
   useEffect(() => {
-    let active = true;
-    loadPersistedStore().then((loaded) => {
-      if (!active) return;
-      setStore(loaded);
-      setIsLoaded(true);
+    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
+      setUser(nextUser);
+      if (nextUser) {
+        setAuthError(null);
+      }
+      setAuthReady(true);
     });
+    return () => unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (!authReady) return;
+    if (!user && !guestMode) {
+      setStore({ datasets: {}, hideSample: false });
+      setIsLoaded(false);
+      return;
+    }
+
+    let active = true;
+    setIsLoaded(false);
+
+    if (user) {
+      loadCloudStore(user)
+        .then((loaded) => {
+          if (!active) return;
+          setStore(loaded);
+          setIsLoaded(true);
+        })
+        .catch(() => {
+          if (!active) return;
+          setIsLoaded(true);
+          showToast('Could not load synced data from your account.');
+        });
+    } else {
+      loadPersistedStore().then((loaded) => {
+        if (!active) return;
+        setStore(loaded);
+        setIsLoaded(true);
+      });
+    }
+
     return () => {
       active = false;
     };
-  }, []);
+  }, [authReady, user, guestMode, showToast]);
 
   // Debounce search text -> filters.q
   useEffect(() => {
@@ -224,7 +275,44 @@ export default function App() {
         ? allInvoices.find((i) => i.key === selectedKey) ?? null
         : null;
 
-  const persistStore = useCallback(
+  const handleSignIn = async () => {
+    setIsSigningIn(true);
+    setAuthError(null);
+    try {
+      await signInWithPopup(auth, googleProvider);
+      setGuestMode(false);
+      showToast('Signed in');
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setAuthError('Sign-in popup was closed before completing.');
+      } else if (code === 'auth/popup-blocked') {
+        setAuthError('Popup was blocked by your browser. Please allow popups and try again.');
+      } else {
+        setAuthError('Could not sign in with Google. Please try again.');
+      }
+      if (!user && guestMode) {
+        showToast('Sign-in was cancelled.');
+      }
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await signOut(auth);
+      setGuestMode(false);
+      setSelectedKey(null);
+      setDataModalOpen(false);
+      setStore({ datasets: {}, hideSample: false });
+      showToast('Signed out');
+    } catch {
+      showToast('Could not sign out. Please try again.');
+    }
+  };
+
+  const persistLocalStore = useCallback(
     async (next: PersistedStore) => {
       setStore(next);
       const ok = await savePersistedStore(next);
@@ -243,6 +331,9 @@ export default function App() {
     for (const file of Array.from(fileList)) {
       try {
         const rows = await parseSpreadsheetFile(file);
+        if (user) {
+          await saveCloudDataset(user.uid, file.name, rows);
+        }
         nextDatasets[file.name] = rows;
         importedRows += rows.length;
       } catch (err) {
@@ -253,7 +344,11 @@ export default function App() {
     }
 
     if (importedRows > 0) {
-      await persistStore({ ...store, datasets: nextDatasets });
+      if (user) {
+        setStore((prev) => ({ ...prev, datasets: nextDatasets }));
+      } else {
+        await persistLocalStore({ ...store, datasets: nextDatasets });
+      }
       showToast(
         `Imported ${formatNumber(importedRows)} rows${
           skipped ? ` (${skipped} file skipped)` : ''
@@ -264,23 +359,43 @@ export default function App() {
 
   const handleRemoveDataset = async (name: string) => {
     if (name === SAMPLE_NAME) {
-      await persistStore({ ...store, hideSample: true });
+      if (user) {
+        await setCloudHideSample(user.uid, true);
+        setStore((prev) => ({ ...prev, hideSample: true }));
+      } else {
+        await persistLocalStore({ ...store, hideSample: true });
+      }
       showToast('Removed sample dataset');
     } else {
       const nextDatasets = { ...store.datasets };
       delete nextDatasets[name];
-      await persistStore({ ...store, datasets: nextDatasets });
+      if (user) {
+        await deleteCloudDatasetByName(user.uid, name);
+        setStore((prev) => ({ ...prev, datasets: nextDatasets }));
+      } else {
+        await persistLocalStore({ ...store, datasets: nextDatasets });
+      }
       showToast(`Removed ${name}`);
     }
   };
 
   const handleRestoreSample = async () => {
-    await persistStore({ ...store, hideSample: false });
+    if (user) {
+      await setCloudHideSample(user.uid, false);
+      setStore((prev) => ({ ...prev, hideSample: false }));
+    } else {
+      await persistLocalStore({ ...store, hideSample: false });
+    }
     showToast('Restored sample dataset');
   };
 
   const handleClearImported = async () => {
-    await persistStore({ ...store, datasets: {} });
+    if (user) {
+      await clearAllCloudDatasets(user.uid);
+      setStore((prev) => ({ ...prev, datasets: {} }));
+    } else {
+      await persistLocalStore({ ...store, datasets: {} });
+    }
     showToast('Cleared imported datasets');
   };
 
@@ -334,6 +449,40 @@ export default function App() {
 
   const isDirectoryTab = activeTab === 'customers' || activeTab === 'items';
 
+  if (!authReady) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#f6f7f9] text-slate-500 dark:bg-[#0b111b] dark:text-slate-400">
+        <div className="text-sm font-medium">Loading workspace…</div>
+      </div>
+    );
+  }
+
+  if (!user && !guestMode) {
+    return (
+      <>
+        <SignInScreen
+          onSignIn={() => void handleSignIn()}
+          onContinueLocal={() => {
+            setAuthError(null);
+            setGuestMode(true);
+          }}
+          isSigningIn={isSigningIn}
+          errorMessage={authError}
+          darkMode={darkMode}
+          onToggleDark={() => setDarkMode((d) => !d)}
+        />
+        {toastMsg && (
+          <div
+            role="status"
+            className="fixed bottom-5 left-1/2 z-[60] -translate-x-1/2 rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-medium text-white shadow-lg dark:bg-slate-100 dark:text-slate-950"
+          >
+            {toastMsg}
+          </div>
+        )}
+      </>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#f6f7f9] text-slate-900 dark:bg-[#0b111b] dark:text-slate-100">
       <TopBar
@@ -344,9 +493,12 @@ export default function App() {
         }}
         onOpenData={() => setDataModalOpen(true)}
         totalInvoices={allInvoices.length}
+        user={user}
+        onSignIn={() => void handleSignIn()}
+        onSignOut={() => void handleSignOut()}
       />
 
-      <main className="mx-auto max-w-[1280px] px-4 pb-20 pt-5 sm:px-6">
+      <main className="mx-auto max-w-[1360px] px-2.5 pb-12 pt-3 sm:px-4 sm:pt-4 lg:px-5">
         {/* Mobile Workspace Tab Switcher */}
         <div
           role="tablist"
@@ -489,7 +641,7 @@ export default function App() {
               <div
                 role="group"
                 aria-label="Search scope"
-                className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 dark:border-slate-800 dark:bg-slate-900"
+                className="inline-flex max-w-full rounded-lg border border-slate-200 bg-white p-0.5 dark:border-slate-800 dark:bg-slate-900"
               >
                 {(
                   [
@@ -509,7 +661,7 @@ export default function App() {
                         setFilters((prev) => ({ ...prev, scope: val, page: 1 }));
                         searchInputRef.current?.focus();
                       }}
-                      className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      className={`whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors sm:px-3 ${
                         active
                           ? 'bg-[#162d4c] text-white dark:bg-blue-500 dark:text-slate-950'
                           : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
@@ -986,6 +1138,7 @@ export default function App() {
 
       <DataManagerModal
         isOpen={dataModalOpen}
+        isSignedIn={Boolean(user)}
         datasets={store.datasets}
         hideSample={store.hideSample}
         onClose={() => setDataModalOpen(false)}

@@ -1,0 +1,124 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'hideSample', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'hideSample', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 1 && data.email.size() <= 320
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120))
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000))
+        && data.hideSample is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDatasetMeta(data, userId) {
+      return data.keys().hasAll(['ownerId', 'name', 'rowCount', 'chunkCount', 'minDate', 'maxDate', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'rowCount', 'chunkCount', 'minDate', 'maxDate', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
+        && data.rowCount is int && data.rowCount >= 1 && data.rowCount <= 50000
+        && data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 500
+        && data.minDate is string && data.minDate.size() == 10 && data.minDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.maxDate is string && data.maxDate.size() == 10 && data.maxDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDatasetChunk(data, userId, datasetId) {
+      return data.keys().hasAll(['ownerId', 'datasetId', 'chunkIndex', 'rows', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'datasetId', 'chunkIndex', 'rows', 'createdAt'])
+        && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+        && data.datasetId is string && data.datasetId == datasetId && isValidId(data.datasetId)
+        && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex < 500
+        && data.rows is list && data.rows.size() >= 1 && data.rows.size() <= 100 && data.rows[0] is map
+        && data.createdAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'photoURL', 'hideSample', 'updatedAt']);
+      allow delete: if false;
+
+      match /datasets/{datasetId} {
+        allow get: if isValidId(userId) && isValidId(datasetId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(datasetId)
+          && isOwner(userId)
+          && isValidDatasetMeta(incoming(), userId)
+          && (exists(/databases/$(database)/documents/users/$(userId))
+              || existsAfter(/databases/$(database)/documents/users/$(userId)))
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(datasetId)
+          && isOwner(userId)
+          && isValidDatasetMeta(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'rowCount', 'chunkCount', 'minDate', 'maxDate', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(datasetId) && isOwner(userId);
+
+        match /chunks/{chunkId} {
+          allow get: if isValidId(userId) && isValidId(datasetId) && isValidId(chunkId) && isOwner(userId);
+          allow list: if isValidId(userId) && isValidId(datasetId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+          allow create: if isValidId(userId)
+            && isValidId(datasetId)
+            && isValidId(chunkId)
+            && isOwner(userId)
+            && isValidDatasetChunk(incoming(), userId, datasetId)
+            && (exists(/databases/$(database)/documents/users/$(userId)/datasets/$(datasetId))
+                || existsAfter(/databases/$(database)/documents/users/$(userId)/datasets/$(datasetId)))
+            && incoming().createdAt == request.time;
+          allow update: if false;
+          allow delete: if isValidId(userId) && isValidId(datasetId) && isValidId(chunkId) && isOwner(userId);
+        }
+      }
+    }
+  }
+}

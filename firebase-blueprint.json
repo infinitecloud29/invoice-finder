@@ -1,0 +1,158 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile and workspace preferences",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth user UID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "User email address",
+          "maxLength": 320
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name",
+          "maxLength": 120
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Profile avatar URL",
+          "maxLength": 1000
+        },
+        "hideSample": {
+          "type": "boolean",
+          "description": "Whether built-in sample dataset is hidden"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": ["uid", "email", "hideSample", "createdAt", "updatedAt"]
+    },
+    "DatasetMeta": {
+      "title": "DatasetMeta",
+      "description": "Metadata for an imported invoice spreadsheet dataset",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase UID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Original filename",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "rowCount": {
+          "type": "integer",
+          "description": "Total number of invoice line rows"
+        },
+        "chunkCount": {
+          "type": "integer",
+          "description": "Number of chunk documents"
+        },
+        "minDate": {
+          "type": "string",
+          "description": "Earliest invoice ISO date",
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "maxDate": {
+          "type": "string",
+          "description": "Latest invoice ISO date",
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "rowCount",
+        "chunkCount",
+        "minDate",
+        "maxDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DatasetChunk": {
+      "title": "DatasetChunk",
+      "description": "Bounded chunk of up to 100 parsed invoice line items",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase UID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "datasetId": {
+          "type": "string",
+          "description": "Parent dataset document ID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chunkIndex": {
+          "type": "integer",
+          "description": "Zero-based chunk order index"
+        },
+        "rows": {
+          "type": "array",
+          "description": "Bounded list of up to 100 invoice row maps"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        }
+      },
+      "required": ["ownerId", "datasetId", "chunkIndex", "rows", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private per-user profile and workspace preferences"
+    },
+    "/users/{userId}/datasets/{datasetId}": {
+      "schema": { "$ref": "#/entities/DatasetMeta" },
+      "description": "Imported spreadsheet dataset metadata owned by user"
+    },
+    "/users/{userId}/datasets/{datasetId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/DatasetChunk" },
+      "description": "Bounded chunk documents holding up to 100 invoice rows each"
+    }
+  }
+}
