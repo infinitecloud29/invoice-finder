@@ -1,0 +1,6 @@
+{
+  "name": "Invoice Finder",
+  "description": "Fast invoice, customer, item, and A/R balance lookup workspace with local Excel and CSV import.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
